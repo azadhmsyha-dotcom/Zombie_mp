@@ -174,7 +174,7 @@ let accs={};               // name -> {name, pass, created, friends:[], requests
 try{ accs=JSON.parse(fsacc.readFileSync(ACC_FILE,'utf8')); }catch(e){ accs={}; }
 setInterval(()=>{ try{ fsacc.writeFileSync(ACC_FILE,JSON.stringify(accs)); }catch(e){} },15000);
 function saveAccs(){ try{ fsacc.writeFileSync(ACC_FILE,JSON.stringify(accs)); }catch(e){} }
-function accPub(a){ return {name:a.name, online:a.online, friends:a.friends, room:a.room||null}; }
+function accPub(a){ return {name:a.name, online:a.online, friends:a.friends, room:a.room||null, record:a.record||0}; }
 
 const wssAcc=new WebSocket.Server({ noServer:true });
 wssAcc.on('connection',(ws)=>{
@@ -211,13 +211,19 @@ wssAcc.on('connection',(ws)=>{
         if(fk&&fk!==name.toLowerCase()&&!(acc.friends||[]).includes(fk)){ acc.friends=acc.friends||[]; acc.friends.push(fk); } }
       if(Array.isArray(m.reqs)) for(const r of m.reqs){ const rk=String(r||'').trim().toLowerCase();
         if(rk&&rk!==name.toLowerCase()&&!(acc.requests||[]).includes(rk)){ acc.requests=acc.requests||[]; acc.requests.push(rk); } }
-      if(m.friends||m.reqs) saveAccs();
+      const rv=Math.max(0,Math.min(9999,Math.floor(Number(m.rec)||0)));
+      if(rv>(acc.record||0)) acc.record=rv;
+      if(m.friends||m.reqs||rv) saveAccs();
       // اگر از جای دیگر آنلاین بود، اتصال قبلی را قطع کن
       if(acc.ws && acc.ws!==ws){ try{ acc.ws.close(); }catch(e){} }
       acc.online=true; acc.lastSeen=Date.now(); acc.ws=ws; ws.acc=acc;
       const friends=(acc.friends||[]).map(n=>{ const f=accs[n]; return f?accPub(f):{name:n,online:false,friends:[],room:null}; });
       send(ws,{t:'login_ok', me:accPub(acc), friends:friends, requests:acc.requests||[], quiet:!!m.quiet});
       notifyFriends(acc);
+      if(acc.pendingInv && Date.now()-(acc.pendingInv.ts||0)<300000){
+        send(ws,{t:'game_invite', from:acc.pendingInv.from, room:acc.pendingInv.room});
+        acc.pendingInv=null; saveAccs();
+      }
       return;
     }
     if(!ws.acc){
@@ -284,13 +290,24 @@ wssAcc.on('connection',(ws)=>{
       send(ws,{t:'rejected'});
       return;
     }
+    if(t==='setrecord'){
+      const v=Math.max(0,Math.min(9999,Math.floor(Number(m.v)||0)));
+      if(v>(me.record||0)){ me.record=v; saveAccs(); notifyFriends(me); }
+      send(ws,{t:'rec_ok', v:me.record||0});
+      return;
+    }
     if(t==='invite'){
       // دعوت دوست به بازی
       const target=String(m.name||'').trim().toLowerCase();
       const ta=accs[target];
       if(!ta || !(me.friends||[]).includes(target)){ send(ws,{t:'inv_fail',why:'دوستت پیدا نشد'}); return; }
       if(!me.room){ send(ws,{t:'inv_fail',why:'اول یک روم بساز'}); return; }
-      if(ta.ws && ta.ws.readyState===1) send(ta.ws,{t:'game_invite', from:me.name, room:me.room});
+      if(ta.ws && ta.ws.readyState===1){
+        send(ta.ws,{t:'game_invite', from:me.name, room:me.room});
+      } else {
+        // آفلاین/اتصال قطع → ذخیره؛ با اولین ورود تحویل داده می‌شود
+        ta.pendingInv={from:me.name, room:me.room, ts:Date.now()}; saveAccs();
+      }
       send(ws,{t:'inv_ok', name:ta.name});
       return;
     }
